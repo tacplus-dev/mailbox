@@ -185,15 +185,14 @@ impl MailboxEntryStore for RecordPlaneStore {
         filter: MailboxEntryFilter,
         page_size: i32,
         page_token: String,
-        _trace_id: &str,
+        trace_id: &str,
     ) -> Result<(Vec<MailboxEntry>, String), tonic::Status> {
-        // The generated reader takes no trace_id and builds its create, page
-        // and release requests with field 200 empty, so the causing request's
-        // trace_id stops here until it takes one (tacplus-dev/tacplus#313).
+        // list_traced puts the causing request's trace_id on the create, page
+        // and release requests of this page (tacplus-dev/tacplus#327).
         let (rows, next, _total) = self
             .0
             .mailbox_entry_record_reader()
-            .list(tenant, Some(filter), page_size, page_token)
+            .list_traced(tenant, Some(filter), page_size, page_token, trace_id)
             .await?;
         Ok((rows, next))
     }

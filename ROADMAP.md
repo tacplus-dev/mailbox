@@ -8,6 +8,7 @@ Ported from schematic 2026-10-23 (Rust). Unreleased; tacplus floor 2.4. Not yet 
 
 ## Next
 - Nothing unblocked; see Later.
+- Inherited (looper#264): Retire GitHub Actions here: planning-files.yml goes to the build pipeline (looper#18) (#29), the other half of tacplus-dev/looper#18, which is approved; its approval came with it (looper#342). The looper, 2026-12-02.
 
 ## Later
 - rsa (RUSTSEC-2023-0071) and crypto-bigint 0.5 (RUSTSEC-2026-0387) advisories (#5), blocked by tacplus-dev/tacplus#186

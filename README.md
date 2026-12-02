@@ -47,7 +47,8 @@ them.
 - Language: Rust (matching messaging)
 - Build: `just generate` runs `tacplus build` on the floor and `depends` that
   `tacplus.yaml` declares; `just gates` is the check to run before pushing
-  (and what the looper and nightly scanner run): fresh generation, a check that
+  (and what the looper and nightly scanner run): the release scripts' tests
+  (`ci/release_test.sh`), fresh generation, a check that
   nothing under `target/` is tracked and that `proto/registry.yaml` is
   unchanged, then `cargo build --locked` and `cargo test --locked`. It exits
   non-zero if any step fails
@@ -56,3 +57,41 @@ them.
   that decision doc invited, and what the sweep actually does)
 
 See `platform/services/vanilla/FAMILY.md` for the ecosystem conventions.
+
+## Releasing
+
+Releases are tags `vMAJOR.MINOR.PATCH` on main (on a `release/MAJOR.MINOR` branch
+for a patch to an older line). Fleets pin a release line, `MAJOR.MINOR`
+(tacplus-dev/tacplus#180). The line is `0.x` until SeaBeam's launch, when `1.0.0`
+is cut. On `0.x` a minor may break; a patch never does. A looper change merged to
+main is released as a patch (a fix) or a minor (a feature) by the same run.
+
+To cut one, tag the commit and push the tag:
+
+    git tag -a v0.2.0 -m v0.2.0 <commit> && git push origin v0.2.0
+
+The tag starts `.github/workflows/release.yml`. It runs `ci/release_test.sh`, then
+the gates on the tag in the build image its `tacplus.lock` pins
+(`ci/release-gates.sh`). It builds the Dockerfile for the workflow's `PLATFORMS`
+(`arm64`; `amd64 arm64` builds both into one image), each on a runner of its own
+architecture. The Dockerfile compiles the binary in that same build image, from
+the tag's sources and the crates its gates generated (`ci/release-context.sh`). The
+runtime is `gcr.io/distroless/cc-debian13`, pinned by digest, running as `nonroot`,
+labelled with the version and the commit. It pushes
+`ghcr.io/tacplus-dev/mailbox:X.Y.Z`, and `:X.Y` when this is the line's highest
+release, so the line tag never moves backwards and a patch never moves another
+line (`ci/release-tags.sh`). It then creates the GitHub release with the commits
+since the previous release (`ci/release-notes.sh`), marked Latest only when it is
+the highest (`ci/release-latest.sh`). The package is public: pulls need no
+credential. Never move or delete a tag once it is pushed.
+
+Run by hand (Actions, release, Run workflow, or
+`gh workflow run release.yml -f tag=vX.Y.Z`), the workflow is a dry run. It builds
+the given tag, or HEAD when that tag does not exist yet, and prints the image tags
+and notes that release would get. It publishes nothing. With `-f publish=true` it
+publishes a tag that already exists, for a tag on a commit without the workflow
+(v0.1.0 to v0.1.2, tagged before it). Their Dockerfile copied a prebuilt binary,
+so they are built from the current Dockerfile, and only while its build stage is
+the build image the tag's own `tacplus.lock` pins (`ci/release-dockerfile.sh`).
+Releases run one at a time. Start the next only when the last has finished: a
+third queued run cancels the one waiting.

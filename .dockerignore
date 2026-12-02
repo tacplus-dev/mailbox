@@ -1,0 +1,7 @@
+# The Dockerfile's build context: what it COPYs, and not the gates' target/ (gigabytes).
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!proto
+!target/generated-sources

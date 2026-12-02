@@ -5,6 +5,12 @@ the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
 - **<title>** (<date>, <issue/run link>): <what and why>
+- **`Cargo.toml` says `version = "1.0.0"`** (2026-12-02, #2): releases are versioned by their tag
+  (`v0.1.x`, the image's `org.opencontainers.image.version` label), and nothing reads the crate's version. Either set
+  it to `0.0.0` once, so it cannot be mistaken for a release, or have the release check it against the tag (then
+  every release bumps it in a commit, Cargo.lock with it).
+- **Enable amd64 when a fleet runs it** (2026-12-02, #2): `release.yml` builds `PLATFORMS: arm64` only, as the fleets
+  pin. Setting `PLATFORMS: amd64 arm64` adds an amd64 job on its own runner and one multi-arch image.
 - **Who stamps `spiffe_id` and `store_epoch_ms` on a store write** (2026-10-29, #7): eventbus stamped the publisher's
   `spiffe_id` while `MailboxEntry` was published, and the record store stamped `store_epoch_ms` on ingest. Through
   Stratum's write surface mailbox still leaves both empty; tacplus#163's docs do not say the store-side wrapper

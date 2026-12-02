@@ -1,0 +1,201 @@
+name: release
+
+# On a version tag vX.Y.Z: run the gates on the tag, publish ghcr.io/tacplus-dev/mailbox:X.Y.Z for PLATFORMS,
+# move the line tag X.Y when this is the line's highest release (ci/release-tags.sh), and create the GitHub
+# release with the commits since the previous release (ci/release-notes.sh), Latest only when it is the highest
+# release (ci/release-latest.sh). A pre-release (vX.Y.Z-rc.N) publishes only its own tag. Fleets pin X.Y
+# (tacplus-dev/tacplus#180). Modelled on tacplus-dev/llmproxy's and tacplus-dev/kernel's release.yml; how to cut a
+# release: README.md, Releasing.
+#
+# workflow_dispatch releases a tag that already exists (publish: true), from this workflow's scripts, for a tag
+# on a commit without them (v0.1.0..v0.1.2): the same gates, image and release as a tag push. With publish false
+# (the default) it is a dry run of the version given: an existing tag, or HEAD standing for a new one; it runs the
+# gates, builds the image and prints the image tags and the notes that release would get, and publishes nothing.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version, e.g. v0.1.0 (an existing tag to publish), or v0.2.0 (a dry run of HEAD)"
+        required: true
+      publish:
+        description: "Publish the existing tag (image and GitHub release); off: a dry run, nothing published"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One release at a time, so of two tags on one line the later run sees the other before it moves X.Y.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  VERSION: ${{ inputs.tag || github.ref_name }}
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
+
+jobs:
+  gates:
+    runs-on: ubuntu-24.04
+    env:
+      # The platforms the image is built for, as the fleets' images/pins.yaml `platforms`: arm64, what the fleets
+      # run on; amd64 is off to save a second build (Jody, 2026-11-07). "amd64 arm64" builds both, one image.
+      PLATFORMS: arm64
+    outputs:
+      revision: ${{ steps.revision.outputs.revision }}
+      platforms: ${{ steps.revision.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: The release scripts' tests
+        run: ci/release_test.sh
+      - name: The commit to release
+        id: revision
+        run: |
+          set -euo pipefail
+          ci/release-tags.sh "$VERSION" >/dev/null
+          git fetch --force --tags origin
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            revision="$(git rev-parse "$VERSION^{commit}")"
+          elif [[ $DRY_RUN == true ]]; then
+            revision="$(git rev-parse HEAD)"
+            echo "$VERSION is not tagged: HEAD stands for it"
+          else
+            echo "no tag $VERSION: tag it first"; exit 1
+          fi
+          echo "$VERSION: $revision"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "platforms=$(jq -cn --arg p "$PLATFORMS" '$p | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+          # The released commit, alone: its own justfile and tacplus.lock run its gates.
+          git clone -q "$GITHUB_WORKSPACE" "$RUNNER_TEMP/src"
+          git -C "$RUNNER_TEMP/src" checkout -q --detach "$revision"
+      - name: Gates, in the build image the release pins
+        env:
+          # Read-only (this job's permissions): tacplus reads its releases through the GitHub API.
+          GH_TOKEN: ${{ github.token }}
+        run: ci/release-gates.sh "$RUNNER_TEMP/src" "$RUNNER_TEMP/home"
+      - name: The image's build context
+        run: |
+          set -euo pipefail
+          ci/release-context.sh "$RUNNER_TEMP/src" "${{ steps.revision.outputs.revision }}" "$RUNNER_TEMP/context"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/context.tar.gz" context
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: context
+          path: ${{ runner.temp }}/context.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Each platform on a runner of its own architecture: the Dockerfile compiles the binary, and QEMU would
+  # emulate rustc (#2, hub 2026-10-27).
+  image:
+    needs: gates
+    strategy:
+      matrix:
+        arch: ${{ fromJSON(needs.gates.outputs.platforms) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REVISION: ${{ needs.gates.outputs.revision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: context
+          path: ${{ runner.temp }}
+      - run: tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/context.tar.gz"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        if: env.DRY_RUN != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image, linux/${{ matrix.arch }}
+        run: |
+          push=""
+          [[ $DRY_RUN == true ]] || push=push
+          ci/release-image.sh "${VERSION#v}" "$REVISION" "$RUNNER_TEMP/context" "${{ matrix.arch }}" $push
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: env.DRY_RUN != 'true'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/context.${{ matrix.arch }}.digest
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [gates, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      REVISION: ${{ needs.gates.outputs.revision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Every tag: the line tag and the notes depend on the releases already made.
+          fetch-depth: 0
+      - name: Tags and notes
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+          if ! git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            [[ $DRY_RUN == true ]] || { echo "no tag $VERSION"; exit 1; }
+            git tag "$VERSION" "$REVISION"
+          fi
+          [[ "$(git rev-parse "$VERSION^{commit}")" == "$REVISION" ]] || { echo "$VERSION moved since its gates ran"; exit 1; }
+          if [[ $DRY_RUN != true ]] && gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "$VERSION is already released"; exit 1
+          fi
+          tags="$(ci/release-tags.sh "$VERSION")"
+          flag="$(ci/release-latest.sh "$VERSION")"
+          ci/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+          { echo "tags=$tags"; echo "flag=$flag"; } >> "$GITHUB_OUTPUT"
+          echo "dry run: $DRY_RUN"
+          echo "revision: $REVISION"
+          echo "platforms: ${{ join(fromJSON(needs.gates.outputs.platforms), ' ') }}"
+          echo "image tags: $(for t in $tags; do printf '%s:%s ' "$IMAGE" "$t"; done)"
+          echo "release: $flag"
+          cat "$RUNNER_TEMP/notes.md"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: env.DRY_RUN != 'true'
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        if: env.DRY_RUN != 'true'
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        if: env.DRY_RUN != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image tags
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          refs=()
+          for tag in ${{ steps.plan.outputs.tags }}; do refs+=(-t "$IMAGE:$tag"); done
+          mapfile -t digests < <(cat "$RUNNER_TEMP"/digests/*.digest)
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            "${refs[@]}" "${digests[@]}"
+          docker buildx imagetools inspect "$IMAGE:${VERSION#v}"
+      - name: GitHub release
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" ${{ steps.plan.outputs.flag }}

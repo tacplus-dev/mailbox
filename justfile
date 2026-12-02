@@ -10,9 +10,14 @@ generate:
   set -euo pipefail
   {{TACPLUS}} build --tag latest
 
-# Every later issue (ports, releases) runs this: fresh generation, then the
-# generated-code checks, build and test. Exits non-zero if any step fails.
-gates: generate
+# The release scripts and the Dockerfile's build stage (.github/workflows/release.yml, #2).
+release-test:
+  ci/release_test.sh
+
+# Every later issue (ports, releases) runs this: the release scripts' tests,
+# fresh generation, then the generated-code checks, build and test. Exits
+# non-zero if any step fails.
+gates: release-test generate
   #!/usr/bin/env bash
   set -euo pipefail
   tracked="$(git ls-files target)"

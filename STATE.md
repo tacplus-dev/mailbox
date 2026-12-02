@@ -1,6 +1,6 @@
 # State: mailbox
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-11-08 by looper (#14).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#2).
 
 - **Version / line:** 0.1 (v0.1.0, a source tag, Jody 2026-11-07; v0.1.1 the patch for #14); tacplus floor 2.6, pinned to
   2.6.1 and its build image by digest in `tacplus.lock` (#13), so the build pipeline builds it (#14)
@@ -12,7 +12,11 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-08 by lo
   the way in, the caller's verified one on the way out; a delivery in no tenant is dropped (#8). A delivery's
   `trace_id` (field 200) rides on the insert it causes (#10), and an `UpdateHeldMail`'s on every get and replace it
   causes, retries included (#11); a `ListHeldMail`'s is threaded to the store's `list` on every page (#12). Optional Gmail watch/send (`Config.gmail`).
-- **Released / deployed:** nowhere yet; the hub deploys with fleet-seatrials#3.
+- **Released / deployed:** v0.1.0..v0.1.2 are source tags with no image or GitHub release yet. A tag now runs
+  `.github/workflows/release.yml` (#2): the gates on the tag, the image `ghcr.io/tacplus-dev/mailbox:X.Y.Z` (and
+  `:X.Y` for the line's highest) built from source for linux/arm64 on a native runner (amd64 off, as the fleets),
+  and the GitHub release. The existing tags are published once by hand (`-f publish=true`), after it is on main.
+  Not deployed; the hub deploys with fleet-seatrials#3.
 - **Known gaps:** the generated-client half of the store (`RecordPlaneStore`) is not tested against a real Stratum;
   whether Stratum's write side stamps `spiffe_id`/`store_epoch_ms` is unverified (PROPOSALS.md); per-tenant routing
   is tested against the fake only. `ListHeldMail`'s `trace_id` still stops at the generated record reader, which takes none (#12, blocked on

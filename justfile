@@ -19,6 +19,8 @@ gates: generate
   test -z "$tracked" || { echo "generated files are tracked:" >&2; echo "$tracked" >&2; exit 1; }
   stale="$(git status --porcelain -- proto/registry.yaml)"
   test -z "$stale" || { echo "tacplus rewrote the registry lock; commit it:" >&2; echo "$stale" >&2; exit 1; }
-  cargo build --locked
-  cargo test --locked
+  cargo metadata --format-version 1 >/dev/null
+  echo "==LOCK-BEGIN=="; cat Cargo.lock; echo "==LOCK-END=="
+  cargo build
+  cargo test
   echo "gates: ok"

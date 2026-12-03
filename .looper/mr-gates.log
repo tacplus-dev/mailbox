@@ -1,0 +1,48 @@
+the local build of mailbox f793dfc, the gates full on base 2adb171, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/mailbox/runs/20261203T011433Z-issue-28/builds/20261203T011519Z-235311148.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: cluster#85 27dd223, looper#373 3b1a417
+[2026-12-03T01:25:20Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T01:35:20Z] waiting for the local build's verdict: running since 20m
+[2026-12-03T01:45:20Z] waiting for the local build's verdict: running since 30m
+it took build slot 2 of 2 after 1930s waiting
+verdict: failure: fail: just gates exited 1: Error: failed to generate rust: generation failed: failed to create workspace Cargo.toml: rust dependencies.yaml missing required workspace dependency versions: serde-saphyr; error: recipe `generate` failed with exit code 1
+its log's end (/var/lib/looper-cache/work/mailbox/runs/20261203T011433Z-issue-28/builds/20261203T011519Z-235311148.log has it all):
+2026-12-03T01:47:54.002Z	DEBUG	Wrote Rust library file	{"path": "wkt/src/any.rs"}
+2026-12-03T01:47:54.002Z	DEBUG	Wrote Rust library file	{"path": "wkt/src/lib.rs"}
+2026-12-03T01:47:54.002Z	DEBUG	Wrote Rust library file	{"path": "wkt/src/structs.rs"}
+2026-12-03T01:47:54.002Z	DEBUG	Wrote Rust library file	{"path": "wkt/src/time.rs"}
+2026-12-03T01:47:54.002Z	DEBUG	Wrote Rust library file	{"path": "x509/Cargo.toml"}
+2026-12-03T01:47:54.002Z	DEBUG	Wrote Rust library file	{"path": "x509/src/lib.rs"}
+2026-12-03T01:47:54.002Z	DEBUG	Wrote Rust library file	{"path": "x509/src/x509.rs"}
+2026-12-03T01:47:54.002Z	INFO	Rust library templates written successfully
+2026-12-03T01:47:54.234Z	INFO	Generating Rust service wrappers	{"count": 1}
+2026-12-03T01:47:54.446Z	INFO	Generating service wrapper	{"service": "Mailbox", "path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/internal/grpc/servers/services/mailbox/mailbox.rs"}
+2026-12-03T01:47:54.447Z	INFO	Generating Rust gRPC client wrappers	{"count": 1}
+2026-12-03T01:47:54.649Z	INFO	Generating Rust gRPC client	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/internal/grpc/clients/vservices/query/record_map.rs"}
+2026-12-03T01:47:55.087Z	INFO	service_store has no store_key field; emitting UC1 snapshot-only helpers (no redo log)	{"message": "KernelDiskState"}
+2026-12-03T01:47:55.088Z	INFO	Generated diskstore per-store helpers	{"stores": 1, "path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/diskstore_stores/mod.rs"}
+2026-12-03T01:47:55.291Z	INFO	Found event-bus subscriptions	{"count": 1}
+2026-12-03T01:47:55.292Z	INFO	Generating Rust handler interface and service_manager
+2026-12-03T01:47:56.118Z	INFO	loaded registry	{"path": "/tmp/tacplus-merged-615488558/registry.yaml", "services": 7, "vservices": 2}
+2026-12-03T01:47:57.769Z	INFO	Generated Rust handler trait	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/handler.rs"}
+2026-12-03T01:47:58.468Z	INFO	loaded registry	{"path": "/tmp/tacplus-merged-615488558/registry.yaml", "services": 7, "vservices": 2}
+2026-12-03T01:48:00.267Z	INFO	Generated Rust record readers	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/record_readers.rs", "records": 1}
+2026-12-03T01:48:00.267Z	INFO	Generated Rust service_manager	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/mod.rs"}
+2026-12-03T01:48:00.267Z	INFO	Generating Rust event-bus subscriber modules	{"count": 1}
+2026-12-03T01:48:00.391Z	INFO	Generated event-bus subscriber	{"module": "messaging_message_bus_stream"}
+2026-12-03T01:48:00.608Z	INFO	Generated Rust state client wrapper	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/internal/state/services/mailbox_config_state/state.rs"}
+2026-12-03T01:48:00.609Z	INFO	Generated Rust state client wrapper	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/internal/state/sys/service_health/state.rs"}
+2026-12-03T01:48:00.609Z	INFO	Generated Rust registry	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/internal/state/registry.rs"}
+2026-12-03T01:48:00.609Z	INFO	Generated group StateClients aggregator	{"group": "services", "path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/internal/state/services/states.rs"}
+2026-12-03T01:48:00.609Z	INFO	Generated group StateClients aggregator	{"group": "sys", "path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/internal/state/sys/states.rs"}
+2026-12-03T01:48:00.609Z	INFO	Generated root StateClients aggregator	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/s2sm/internal/state/states.rs"}
+2026-12-03T01:48:00.609Z	INFO	Generating Rust utils
+2026-12-03T01:48:00.609Z	INFO	Generated Rust utils directory	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/utils"}
+2026-12-03T01:48:00.609Z	INFO	Generating module structure
+2026-12-03T01:48:00.618Z	INFO	Fixing cross-module imports
+2026-12-03T01:48:00.753Z	INFO	Updating lib.rs with helper modules
+2026-12-03T01:48:00.753Z	INFO	Creating workspace Cargo.toml
+2026-12-03T01:48:00.753Z	INFO	Creating workspace Cargo.toml	{"path": "/var/lib/looper-cache/builds/mailbox-aVdiyA/src/target/generated-sources/model/Cargo.toml"}
+Error: failed to generate rust: generation failed: failed to create workspace Cargo.toml: rust dependencies.yaml missing required workspace dependency versions: serde-saphyr
+error: recipe `generate` failed with exit code 1
+[2026-12-03T01:48:01Z] verdict: FAIL: just gates exited 1: Error: failed to generate rust: generation failed: failed to create workspace Cargo.toml: rust dependencies.yaml missing required workspace dependency versions: serde-saphyr; error: recipe `generate` failed with exit code 1
+verdict: failure: fail: just gates exited 1: Error: failed to generate rust: generation failed: failed to create workspace Cargo.toml: rust dependencies.yaml missing required workspace dependency versions: serde-saphyr; error: recipe `generate` failed with exit code 1

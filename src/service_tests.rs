@@ -17,8 +17,11 @@
 //!     redo is unreachable. An acked write is readable at once and lands on the
 //!     record's change feed, the tail `WatchMailboxEntryChanges` serves; a
 //!     refused one does neither.
-//!   - The consumer-group path goes in through `on_message` with a `RecordMeta`,
-//!     which is what the generated subscriber hands the handler.
+//!   - The consumer-group path goes in through `hold`, the whole of
+//!     `on_message` once a delivery's tenant is known, with a `RecordMeta`,
+//!     which is what the generated subscriber hands the handler. `on_message`
+//!     itself holds nothing until a delivery names its tid
+//!     (tacplus-dev/messaging#30, #28), and is driven to show that.
 //!
 //! WHY THE STORE IS A FAKE AND NOT THE GENERATED CLIENT: the record plane's
 //! server trait (`query::RecordMap`) covers every `(spec.record)` in the fleet,
@@ -53,15 +56,33 @@ use crate::service::{MailboxEntryStore, MailboxService, MailboxServiceHandler};
 use mailbox_model::s2sm::handler::Handler;
 
 /// The tenant every fixture token carries, and a second one for the namespace
-/// and routing tests to disagree with. Both are `/tenants/<tid>`: a namespace in
-/// no tenant has no Stratum to hold its mail.
-const TENANT: &str = "/tenants/acme0eng";
-const OTHER_TENANT: &str = "/tenants/acme0sal";
+/// and routing tests to disagree with. A namespace names its tenant,
+/// `/tenants/<name>` (kernel#23), never its tid: no fixture tenant's name is its
+/// tid. LOOKALIKE is named with OTHER_TENANT's tid, a name kernel#31 now
+/// refuses: it is in its own tenant all the same (tacplus#284).
+const TENANT: &str = "/tenants/acme";
+const OTHER_TENANT: &str = "/tenants/globex";
+const LOOKALIKE: &str = "/tenants/p3n8r5tb";
 
-/// The tid of a namespace, as the chassis reads it: the tenant whose Stratum
-/// holds that namespace's rows.
+/// Each fixture tenant's name and the tid kernel stamps on its tokens as their
+/// `tid` claim, which its Stratum is routed by.
+const TENANTS: [(&str, &str); 3] = [
+    (TENANT, "t7k2m9qa"),
+    (OTHER_TENANT, "p3n8r5tb"),
+    (LOOKALIKE, "w5c1lk9z"),
+];
+
+/// The tid of the fixture tenant `namespace` is in (it or below it), as kernel
+/// knows it: a lookup by the tenant's name, never a reading of the namespace.
 fn tid(namespace: &str) -> Option<String> {
-    servicemanager::tenant_route::tenant_of_caller_namespace(namespace)
+    TENANTS
+        .iter()
+        .find(|(name, _)| {
+            namespace
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+        .map(|(_, tid)| tid.to_string())
 }
 
 const ALICE: &str = "user:alice";
@@ -456,25 +477,43 @@ impl Harness {
     /// Signed with a throwaway key because `Token::base64()` only exists once a
     /// token has been signed — nothing downstream verifies the signature, so the
     /// key is a means of SERIALISING a token, not of trusting one.
-    fn bearer(subject: &str, namespace: &str) -> String {
+    ///
+    /// `tid` is its `tid` claim, which kernel stamps on every token in a tenant
+    /// and on no other (tacplus-dev/kernel#32).
+    fn bearer(subject: &str, namespace: &str, tid: Option<&str>) -> String {
         let key = key::keys::generate_ed25519_key().unwrap();
         let mut t = token::token::Token::new();
         t.set_issuer("mailbox-tests").unwrap();
         t.set_subject(subject).unwrap();
         t.set_expiration(now_secs() + 3600).unwrap();
         t.set_namespace(namespace).unwrap();
+        if let Some(tid) = tid {
+            t.set_tid(tid).unwrap();
+        }
         t.sign(&key).unwrap();
         t.base64().unwrap().to_string()
     }
 
     /// A `tonic::Request` carrying that bearer, exactly as a client would send
-    /// one — the wrapper reads the principal and the namespace off the metadata,
-    /// never off a field.
+    /// one — the wrapper reads the principal, the namespace and the tid off the
+    /// metadata, never off a field. The token carries its tenant's tid claim, as
+    /// kernel mints it.
     fn signed<T>(req: T, subject: &str, namespace: &str) -> tonic::Request<T> {
+        Harness::signed_with_tid(req, subject, namespace, tid(namespace).as_deref())
+    }
+
+    /// `signed`, with the token's `tid` claim given: `None` for a token that
+    /// carries none.
+    fn signed_with_tid<T>(
+        req: T,
+        subject: &str,
+        namespace: &str,
+        tid: Option<&str>,
+    ) -> tonic::Request<T> {
         let mut request = tonic::Request::new(req);
         request.metadata_mut().insert(
             "authorization",
-            format!("Bearer {}", Harness::bearer(subject, namespace))
+            format!("Bearer {}", Harness::bearer(subject, namespace, tid))
                 .parse()
                 .unwrap(),
         );
@@ -500,11 +539,17 @@ impl Harness {
     }
 
     /// Deliver one message on the consumer group, as the generated subscriber
-    /// would. `at_ms` is the BROKER timestamp, which is what makes a replay
-    /// deliver the same value twice.
+    /// would, into the Stratum of the tenant its namespace is in. `at_ms` is the
+    /// BROKER timestamp, which is what makes a replay deliver the same value
+    /// twice.
+    ///
+    /// Through `hold`, with the tenant's tid given: a `Message` names its
+    /// tenant only by name until messaging stamps its tid
+    /// (tacplus-dev/messaging#30), and `on_message` holds nothing until then.
     async fn deliver(&self, msg: Message, at_ms: i64) {
+        let tenant = tid(&msg.namespace).expect("a delivery in a fixture tenant");
         self.svc
-            .on_message(msg, &meta_at(at_ms))
+            .hold(&tenant, msg, &meta_at(at_ms))
             .await
             .expect("consume");
     }
@@ -675,23 +720,14 @@ async fn a_delivery_with_no_key_is_dropped_not_retried() {
 #[tokio::test]
 async fn a_delivery_carries_its_trace_id_to_the_insert() {
     let h = Harness::start().await;
-    let handler = MailboxServiceHandler::new(h.svc.clone());
 
     let mut msg = delivery("m1", ALICE, TENANT);
     msg.trace_id = "t-1".to_string();
-    handler
-        .on_stream_messaging_message_bus_stream(msg, meta_at(1_700_000_100_000))
-        .await
-        .expect("consume");
+    h.deliver(msg, 1_700_000_100_000).await;
     assert_eq!(h.stratum.traces(), vec![("insert_if_absent", "t-1".to_string())]);
 
-    handler
-        .on_stream_messaging_message_bus_stream(
-            delivery("m2", ALICE, TENANT),
-            meta_at(1_700_000_100_000),
-        )
-        .await
-        .expect("consume");
+    h.deliver(delivery("m2", ALICE, TENANT), 1_700_000_100_000)
+        .await;
     assert_eq!(
         h.stratum.traces(),
         vec![
@@ -716,7 +752,11 @@ async fn a_delivery_refused_while_redo_is_unreachable_is_redelivered() {
 
     let err = h
         .svc
-        .on_message(delivery("m1", ALICE, TENANT), &meta_at(1_700_000_100_000))
+        .hold(
+            &tid(TENANT).unwrap(),
+            delivery("m1", ALICE, TENANT),
+            &meta_at(1_700_000_100_000),
+        )
         .await
         .expect_err("a refused write must not acknowledge the delivery");
     let status = err
@@ -1331,35 +1371,95 @@ async fn a_cross_tenant_delivery_lands_in_the_recipient_tenants_stratum() {
     assert!(h.stratum.routes().iter().all(|(_, t)| t == &other));
 }
 
-/// A delivery whose namespace is in no tenant has no tenant's Stratum to be
-/// held in: it is dropped rather than retried, and nothing is called with an
-/// empty or made-up tenant.
+/// A delivery names its tenant only by name (`namespace`) until messaging
+/// stamps its tid on it (tacplus-dev/messaging#30), and a tid is never read
+/// from a namespace (tacplus#284): the consumer group holds nothing yet. Each
+/// delivery is dropped rather than retried, and nothing is called with an
+/// empty or made-up tenant, not even for a namespace that spells a tid.
 #[tokio::test]
-async fn a_delivery_in_no_tenant_is_dropped_not_routed() {
+async fn a_delivery_naming_no_tid_is_dropped_not_routed() {
     let h = Harness::start().await;
-    for namespace in ["", "/system", "/acme/eng", "/tenants/Not-A-Tid"] {
-        h.deliver(delivery("m1", ALICE, namespace), 1_700_000_100_000)
-            .await;
+    let handler = MailboxServiceHandler::new(h.svc.clone());
+    let spelled = format!("/tenants/{}", tid(TENANT).unwrap());
+    for namespace in ["", "/system", TENANT, LOOKALIKE, spelled.as_str()] {
+        handler
+            .on_stream_messaging_message_bus_stream(
+                delivery("m1", ALICE, namespace),
+                meta_at(1_700_000_100_000),
+            )
+            .await
+            .expect("dropped, not retried");
     }
     assert!(h.rows().is_empty());
     assert!(h.stratum.routes().is_empty());
 }
 
-/// A caller in no tenant has an empty mailbox, and asking reaches no store.
+/// A caller's tenant is its token's `tid` claim, and its tenant's name is not
+/// its tid: the read and the retrieval both go to the tid's Stratum, and find
+/// the mail held there.
 #[tokio::test]
-async fn a_caller_in_no_tenant_reaches_no_store() {
+async fn a_caller_is_routed_by_its_tid_claim_not_its_tenants_name() {
     let h = Harness::start().await;
+    let tenant = tid(TENANT).unwrap();
+    assert_ne!(Some(tenant.as_str()), TENANT.strip_prefix("/tenants/"));
+    h.deliver(delivery("m1", ALICE, TENANT), 1_700_000_100_000)
+        .await;
+
     let resp = h
         .wrapper
         .list_held_mail(Harness::signed(
             ListHeldMailRequest::default(),
             ALICE,
-            "/system",
+            TENANT,
         ))
         .await
         .expect("list")
         .into_inner();
-    assert!(resp.entries.is_empty());
+    assert_eq!(resp.entries.len(), 1);
+    let resp = h
+        .wrapper
+        .update_held_mail(Harness::signed(
+            UpdateHeldMailRequest {
+                delivery_ids: vec![format!("m1/{ALICE}")],
+                ..Default::default()
+            },
+            ALICE,
+            TENANT,
+        ))
+        .await
+        .expect("retrieve")
+        .into_inner();
+    assert_eq!(resp.retrieved_delivery_ids, vec![format!("m1/{ALICE}")]);
+    assert!(h.stratum.routes().iter().all(|(_, t)| t == &tenant));
+}
+
+/// A tenant whose NAME is another tenant's tid is still in its own tenant: its
+/// calls go to its own tid's Stratum, never to the tenant its name spells, and
+/// that tenant's mail is neither listed nor retrievable.
+#[tokio::test]
+async fn a_tenant_named_like_another_tenants_tid_stays_in_its_own() {
+    let h = Harness::start().await;
+    let own = tid(LOOKALIKE).unwrap();
+    let spelled = tid(OTHER_TENANT).unwrap();
+    assert_eq!(LOOKALIKE.strip_prefix("/tenants/"), Some(spelled.as_str()));
+    h.deliver(delivery("m1", ALICE, OTHER_TENANT), 1_700_000_100_000)
+        .await;
+    h.deliver(delivery("m2", ALICE, LOOKALIKE), 1_700_000_200_000)
+        .await;
+    assert!(h.stratum.stored_in(&own, &format!("m2/{ALICE}")).is_some());
+
+    let resp = h
+        .wrapper
+        .list_held_mail(Harness::signed(
+            ListHeldMailRequest::default(),
+            ALICE,
+            LOOKALIKE,
+        ))
+        .await
+        .expect("list")
+        .into_inner();
+    let ids: Vec<&str> = resp.entries.iter().map(|e| e.delivery_id.as_str()).collect();
+    assert_eq!(ids, vec![format!("m2/{ALICE}")]);
 
     let resp = h
         .wrapper
@@ -1369,13 +1469,107 @@ async fn a_caller_in_no_tenant_reaches_no_store() {
                 ..Default::default()
             },
             ALICE,
-            "/system",
+            LOOKALIKE,
         ))
         .await
         .expect("retrieve")
         .into_inner();
     assert!(resp.retrieved_delivery_ids.is_empty());
+    assert_eq!(
+        h.row(&format!("m1/{ALICE}")).unwrap().status,
+        MailboxEntryStatus::Held as i32
+    );
+    let routes = h.stratum.routes();
+    let served: Vec<&(&str, String)> = routes
+        .iter()
+        .filter(|(m, _)| *m != "insert_if_absent")
+        .collect();
+    assert!(!served.is_empty());
+    for (method, routed) in served {
+        assert_eq!(routed, &own, "{method} routed by the tenant's name");
+    }
+}
+
+/// A caller whose token carries no `tid` claim is in no tenant: the platform's
+/// (`/system`), or a token minted in a tenant without one. Both calls are
+/// refused PERMISSION_DENIED, by the wrapper's `(spec.caller_tid)` binding,
+/// and reach no store.
+#[tokio::test]
+async fn a_caller_with_no_tid_claim_is_refused() {
+    let h = Harness::start().await;
+    for namespace in ["/system", TENANT] {
+        let err = h
+            .wrapper
+            .list_held_mail(Harness::signed_with_tid(
+                ListHeldMailRequest::default(),
+                ALICE,
+                namespace,
+                None,
+            ))
+            .await
+            .expect_err("a caller in no tenant");
+        assert_eq!(err.code(), tonic::Code::PermissionDenied, "{namespace}");
+
+        let err = h
+            .wrapper
+            .update_held_mail(Harness::signed_with_tid(
+                UpdateHeldMailRequest {
+                    delivery_ids: vec![format!("m1/{ALICE}")],
+                    ..Default::default()
+                },
+                ALICE,
+                namespace,
+                None,
+            ))
+            .await
+            .expect_err("a caller in no tenant");
+        assert_eq!(err.code(), tonic::Code::PermissionDenied, "{namespace}");
+    }
     assert!(h.stratum.routes().is_empty());
+}
+
+/// A request naming another tenant's tid is refused PERMISSION_DENIED, never
+/// routed there: `tenant` is the caller's own tid or nothing.
+#[tokio::test]
+async fn a_request_naming_another_tenants_tid_is_refused() {
+    let h = Harness::start().await;
+    h.deliver(delivery("m1", ALICE, OTHER_TENANT), 1_700_000_100_000)
+        .await;
+    let other = tid(OTHER_TENANT).unwrap();
+
+    let err = h
+        .wrapper
+        .list_held_mail(Harness::signed(
+            ListHeldMailRequest {
+                tenant: other.clone(),
+                ..Default::default()
+            },
+            ALICE,
+            TENANT,
+        ))
+        .await
+        .expect_err("another tenant's tid");
+    assert_eq!(err.code(), tonic::Code::PermissionDenied);
+
+    let err = h
+        .wrapper
+        .update_held_mail(Harness::signed(
+            UpdateHeldMailRequest {
+                tenant: other.clone(),
+                delivery_ids: vec![format!("m1/{ALICE}")],
+                ..Default::default()
+            },
+            ALICE,
+            TENANT,
+        ))
+        .await
+        .expect_err("another tenant's tid");
+    assert_eq!(err.code(), tonic::Code::PermissionDenied);
+    assert_eq!(
+        h.stratum.routes(),
+        vec![("insert_if_absent", other)],
+        "a refused tenant reaches no tenant's Stratum"
+    );
 }
 
 /// The store refuses a row outside the tenant it was routed to (tacplus#207),

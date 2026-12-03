@@ -590,6 +590,14 @@ message ListHeldMailRequest {
     (spec.namespace) = true,
     (spec.assert_max_size) = 256
   ];
+
+  // tenant is (spec.caller_tid): the generated wrapper binds it to the
+  // caller's token's `tid` claim, stamping it when empty, accepting it when it
+  // matches, and refusing PERMISSION_DENIED when it differs or the caller has
+  // no `tid` claim. It is the tid whose Stratum this read is routed to
+  // (`target_tenant`). Never derived from `namespace`, which names the tenant
+  // (`/tenants/<name>`, kernel#23), not its tid (tacplus#284, #28).
+  string tenant = 3 [(spec.caller_tid) = true];
 }
 
 message ListHeldMailResponse {
@@ -625,6 +633,10 @@ message UpdateHeldMailRequest {
     (spec.namespace) = true,
     (spec.assert_max_size) = 256
   ];
+
+  // tenant is (spec.caller_tid) — see ListHeldMailRequest: the caller's own
+  // tid, the only Stratum whose rows can be theirs to retrieve.
+  string tenant = 4 [(spec.caller_tid) = true];
 }
 
 message UpdateHeldMailResponse {

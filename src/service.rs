@@ -73,8 +73,9 @@ use mailbox_model::types::vservices::query::{
 ///
 /// Every method names `tenant`, the tid of the per-tenant Stratum the call is
 /// routed to (tacplus 2.5.3, `target_tenant`). It is always the tenant OF THE
-/// ROW — see [`tenant_of`] — and never this service's own: mailbox holds every
-/// tenant's mail, and a tenant-owned Stratum refuses a row outside its tenant.
+/// ROW — see [`tenant_of_delivery`] — and never this service's own: mailbox
+/// holds every tenant's mail, and a tenant-owned Stratum refuses a row outside
+/// its tenant.
 #[async_trait::async_trait]
 pub trait MailboxEntryStore: Send + Sync {
     /// One row of the tenant `namespace` by record key, with its revision, or
@@ -122,17 +123,22 @@ pub trait MailboxEntryStore: Send + Sync {
     ) -> Result<i64, tonic::Status>;
 }
 
-/// The tid of the tenant whose Stratum holds the rows of `namespace`: the
-/// `<tid>` of `/tenants/<tid>` or of anything below it, or `None` for a
-/// namespace in no tenant (`/system`, say). The chassis's own reading of a
-/// namespace claim, so this service cannot disagree with the router about it.
+/// The tid of the tenant whose Stratum holds a delivery, or `None` for a
+/// delivery that names none.
 ///
 /// Every record-plane call is routed by the tenant the RECORD names (roadmap
 /// decisions/tenant-routing-2026-10-26.md: the request names its tenant): the
-/// delivery's namespace on the way in, the caller's verified namespace (which a
-/// row must equal to be theirs) on the way out.
-pub fn tenant_of(namespace: &str) -> Option<String> {
-    servicemanager::tenant_route::tenant_of_caller_namespace(namespace)
+/// delivery's on the way in, the caller's `tid` claim on the way out
+/// (`(spec.caller_tid)`, bound by the generated wrapper). A tid is never read
+/// from a namespace: that names the tenant, `/tenants/<name>` (kernel#23), and
+/// the tid comes only from a `tid` claim (tacplus#284).
+///
+/// A `messaging.Message` carries no tid yet: messaging stamps the sender's
+/// `tid` claim on each delivery as `Message.tenant` with
+/// tacplus-dev/messaging#30, and until then no delivery names its tenant and
+/// none is held (#28).
+fn tenant_of_delivery(_msg: &Message) -> Option<String> {
+    None
 }
 
 /// The production store: stratum's record plane, through the generated client.
@@ -465,6 +471,27 @@ impl MailboxService {
         msg: Message,
         meta: &RecordMeta,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let Some(tenant) = tenant_of_delivery(&msg) else {
+            // Not retryable: the row would belong to no tenant's Stratum, and
+            // there is no other store to hold it in. Never this service's own
+            // tenant instead, which would file it with the wrong tenant.
+            tracing::error!(
+                delivery_id = %msg.delivery_id,
+                "message that names no tenant tid; not held"
+            );
+            return Ok(());
+        };
+        self.hold(&tenant, msg, meta).await
+    }
+
+    /// Hold one delivery as a HELD entry in `tenant`'s Stratum: the whole of
+    /// [`Self::on_message`] once the delivery's tenant is known.
+    pub(crate) async fn hold(
+        &self,
+        tenant: &str,
+        msg: Message,
+        meta: &RecordMeta,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if msg.delivery_id.is_empty() || msg.recipient.is_empty() {
             // Not retryable — returning Err would make the subscriber reconnect
             // and replay into the same row forever. A delivery with no key or no
@@ -475,17 +502,6 @@ impl MailboxService {
             );
             return Ok(());
         }
-        let Some(tenant) = tenant_of(&msg.namespace) else {
-            // Not retryable either: the row would belong to no tenant's
-            // Stratum, and there is no other store to hold it in. Never this
-            // service's own tenant instead, which would file it with the wrong
-            // tenant.
-            tracing::error!(
-                delivery_id = %msg.delivery_id,
-                "message whose namespace is in no tenant; not held"
-            );
-            return Ok(());
-        };
 
         // The insert below is this delivery's and nothing else's, so it carries
         // the delivery's trace_id (tacplus-dev/looper#51).
@@ -518,7 +534,7 @@ impl MailboxService {
         };
 
         let delivery_id = entry.delivery_id.clone();
-        match self.rows.insert_if_absent(&tenant, entry, &trace_id).await {
+        match self.rows.insert_if_absent(tenant, entry, &trace_id).await {
             Ok(_) => {
                 self.held.fetch_add(1, Ordering::Relaxed);
                 tracing::debug!(delivery_id = %delivery_id, "mail held");
@@ -558,11 +574,10 @@ impl MailboxHandler for MailboxService {
         // leak; it would crash. That is the backstop working, not a fallback to
         // rely on.
         //
-        // A caller in no tenant has no tenant's Stratum to hold their mail, and
-        // `on_message` holds nothing there: their mailbox is empty.
-        let Some(tenant) = tenant_of(&req.namespace) else {
-            return Ok(ListHeldMailResponse::default());
-        };
+        // tenant is (spec.caller_tid), bound by the wrapper to the caller's
+        // `tid` claim the same way: their tenant's Stratum is the only one
+        // holding their mail.
+        let tenant = caller_tid(&req.tenant)?;
         let mut held: Vec<MailboxEntry> = self
             .rows_for_recipient(&tenant, &req.recipient, &req.trace_id)
             .await?
@@ -594,11 +609,9 @@ impl MailboxHandler for MailboxService {
         // act and must not disagree about when.
         let now = now_ms();
 
-        // Every id is looked up in the caller's tenant, the only one whose rows
-        // can be theirs. A caller in no tenant holds no rows to retrieve.
-        let Some(tenant) = tenant_of(&req.namespace) else {
-            return Ok(UpdateHeldMailResponse::default());
-        };
+        // Every id is looked up in the caller's tenant, its `tid` claim, the
+        // only one whose rows can be theirs.
+        let tenant = caller_tid(&req.tenant)?;
 
         let mut retrieved_delivery_ids = Vec::new();
         for delivery_id in &req.delivery_ids {
@@ -639,6 +652,18 @@ impl MailboxHandler for MailboxService {
             ..Default::default()
         })
     }
+}
+
+/// The caller's tid, from a `(spec.caller_tid)` field the generated wrapper has
+/// bound to its token's `tid` claim, read through the chassis's reader of that
+/// claim. The wrapper refuses a caller with none before the handler runs; this
+/// refuses the same way a value that is not a tid, rather than route by it.
+fn caller_tid(tenant: &str) -> Result<String, tonic::Status> {
+    servicemanager::tenant_route::caller_tenant(Some(tenant)).ok_or_else(|| {
+        tonic::Status::permission_denied(
+            "the caller is in no tenant: its token carries no tid claim",
+        )
+    })
 }
 
 /// The page `ListHeldMail` hands out — the same 100 declared in

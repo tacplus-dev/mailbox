@@ -49,7 +49,7 @@ use mailbox_model::types::vservices::query::{
     MailboxEntryFilter, MailboxEntryWatchChange, RecordChangeType,
 };
 
-use crate::service::{MailboxEntryStore, MailboxService, MailboxServiceHandler};
+use crate::service::{tenant_of, MailboxEntryStore, MailboxService, MailboxServiceHandler};
 use mailbox_model::s2sm::handler::Handler;
 
 /// The tenant every fixture token carries, and a second one for the namespace
@@ -58,14 +58,16 @@ use mailbox_model::s2sm::handler::Handler;
 const TENANT: &str = "/tenants/acme0eng";
 const OTHER_TENANT: &str = "/tenants/acme0sal";
 
-/// The tid of a namespace, as the chassis reads it: the tenant whose Stratum
-/// holds that namespace's rows.
-fn tid(namespace: &str) -> Option<String> {
-    servicemanager::tenant_route::tenant_of_caller_namespace(namespace)
-}
-
 const ALICE: &str = "user:alice";
 const BOB: &str = "user:bob";
+
+#[test]
+fn tenant_of_reads_the_namespace() {
+    assert_eq!(tenant_of("/tenants/acme0eng").as_deref(), Some("acme0eng"));
+    assert_eq!(tenant_of("/tenants/acme0eng/x").as_deref(), Some("acme0eng"));
+    assert_eq!(tenant_of("/system"), None);
+    assert_eq!(tenant_of("/tenants/NotATid"), None);
+}
 
 // ---------------------------------------------------------------------------
 // The fake stratum
@@ -133,7 +135,7 @@ impl FakeStratum {
 
     /// A tenant's Stratum holds only that tenant's rows (tacplus#207).
     fn owned(tenant: &str, entry: &MailboxEntry) -> Result<(), tonic::Status> {
-        match tid(&entry.namespace) {
+        match tenant_of(&entry.namespace) {
             Some(t) if t == tenant => Ok(()),
             _ => Err(tonic::Status::permission_denied(
                 "fake stratum: row outside the routed tenant",
@@ -315,7 +317,7 @@ impl MailboxEntryStore for FakeStratum {
         Self::owned(tenant, &entry)?;
         self.refusal()?;
         for other in std::mem::take(&mut *self.interleaved.lock().unwrap()) {
-            let other_tenant = tid(&other.namespace).expect("an interleaved row in a tenant");
+            let other_tenant = tenant_of(&other.namespace).expect("an interleaved row in a tenant");
             self.commit(&other_tenant, other, RecordChangeType::Modify);
         }
         let current = self
@@ -526,7 +528,7 @@ fn now_ms() -> i64 {
 
 fn meta_at(ms: i64) -> RecordMeta {
     RecordMeta {
-        timestamp: Some(prost_wkt_types::Timestamp {
+        timestamp: Some(wkt::Timestamp {
             seconds: ms / 1000,
             nanos: ((ms % 1000) * 1_000_000) as i32,
         }),
@@ -1152,7 +1154,7 @@ async fn a_mismatched_namespace_is_refused_on_write() {
     );
     assert_eq!(
         h.stratum.routes(),
-        vec![("insert_if_absent", tid(TENANT).unwrap())],
+        vec![("insert_if_absent", tenant_of(TENANT).unwrap())],
         "a refused namespace reaches no tenant's Stratum"
     );
 }
@@ -1202,7 +1204,7 @@ async fn a_row_from_another_namespace_of_the_same_tenant_is_not_returned() {
     let sub = format!("{TENANT}/team");
     h.deliver(delivery("m1", ALICE, &sub), 1_700_000_100_000)
         .await;
-    assert!(h.stratum.stored_in(&tid(TENANT).unwrap(), &format!("m1/{ALICE}")).is_some());
+    assert!(h.stratum.stored_in(&tenant_of(TENANT).unwrap(), &format!("m1/{ALICE}")).is_some());
 
     let resp = h
         .wrapper
@@ -1276,7 +1278,7 @@ async fn every_record_plane_call_is_routed_to_the_rows_tenant() {
         .await
         .expect("retrieve");
 
-    let tenant = tid(TENANT).unwrap();
+    let tenant = tenant_of(TENANT).unwrap();
     let routes = h.stratum.routes();
     let methods: Vec<&str> = routes.iter().map(|(m, _)| *m).collect();
     assert_eq!(
@@ -1293,13 +1295,13 @@ async fn every_record_plane_call_is_routed_to_the_rows_tenant() {
 #[tokio::test]
 async fn a_cross_tenant_delivery_lands_in_the_recipient_tenants_stratum() {
     let h = Harness::start().await;
-    let other = tid(OTHER_TENANT).unwrap();
+    let other = tenant_of(OTHER_TENANT).unwrap();
     h.deliver(delivery("m1", BOB, OTHER_TENANT), 1_700_000_100_000)
         .await;
 
     let id = format!("m1/{BOB}");
     assert!(h.stratum.stored_in(&other, &id).is_some());
-    assert!(h.stratum.stored_in(&tid(TENANT).unwrap(), &id).is_none());
+    assert!(h.stratum.stored_in(&tenant_of(TENANT).unwrap(), &id).is_none());
     assert_eq!(h.stratum.routes(), vec![("insert_if_absent", other.clone())]);
 
     let resp = h
@@ -1392,7 +1394,7 @@ async fn the_store_refuses_a_row_outside_the_routed_tenant() {
     };
     let err = h
         .stratum
-        .insert_if_absent(&tid(TENANT).unwrap(), row.clone(), "")
+        .insert_if_absent(&tenant_of(TENANT).unwrap(), row.clone(), "")
         .await
         .expect_err("a row of another tenant");
     assert_eq!(err.code(), tonic::Code::PermissionDenied);
@@ -1404,7 +1406,7 @@ async fn the_store_refuses_a_row_outside_the_routed_tenant() {
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
     row.namespace = TENANT.to_string();
     h.stratum
-        .insert_if_absent(&tid(TENANT).unwrap(), row, "")
+        .insert_if_absent(&tenant_of(TENANT).unwrap(), row, "")
         .await
         .expect("a row of the routed tenant");
 }
@@ -1551,6 +1553,7 @@ async fn a_retrieval_changed_underneath_is_retried_on_the_new_row() {
 /// costs one traced get.
 #[tokio::test]
 async fn a_retrieval_carries_its_trace_id_to_every_get_and_replace() {
+    let trace_id = "Lr9zM2_oaK7dYVjQ8sp5Xw";
     let h = Harness::start().await;
     h.deliver(delivery("m1", ALICE, TENANT), 1_700_000_100_000)
         .await;
@@ -1569,7 +1572,7 @@ async fn a_retrieval_carries_its_trace_id_to_every_get_and_replace() {
                     format!("m2/{ALICE}"),
                     format!("m3/{ALICE}"),
                 ],
-                trace_id: "t-2".to_string(),
+                trace_id: trace_id.to_string(),
                 ..Default::default()
             },
             ALICE,
@@ -1583,7 +1586,7 @@ async fn a_retrieval_carries_its_trace_id_to_every_get_and_replace() {
         vec![format!("m1/{ALICE}"), format!("m2/{ALICE}")]
     );
 
-    let t2 = || "t-2".to_string();
+    let t2 = || trace_id.to_string();
     let caused: Vec<_> = h
         .stratum
         .traces()
@@ -1649,6 +1652,7 @@ async fn list_held_mail_pages_the_store() {
 /// causes (tacplus-dev/looper#51), the last page included.
 #[tokio::test]
 async fn list_held_mail_carries_its_trace_id_to_every_page() {
+    let trace_id = "U6g-yN0eXrpH5S8DIJm1qA";
     let h = Harness::start().await;
     // More rows than one page of the scan, so the scan takes several.
     for i in 0..450 {
@@ -1662,7 +1666,7 @@ async fn list_held_mail_carries_its_trace_id_to_every_page() {
     h.wrapper
         .list_held_mail(Harness::signed(
             ListHeldMailRequest {
-                trace_id: "t-3".to_string(),
+                trace_id: trace_id.to_string(),
                 ..Default::default()
             },
             ALICE,
@@ -1678,7 +1682,7 @@ async fn list_held_mail_carries_its_trace_id_to_every_page() {
         .filter(|(method, _)| *method != "insert_if_absent")
         .collect();
     // 450 rows at 200 a page: three pages, each traced.
-    let t3 = || ("list", "t-3".to_string());
+    let t3 = || ("list", trace_id.to_string());
     assert_eq!(pages, vec![t3(), t3(), t3()]);
 }
 

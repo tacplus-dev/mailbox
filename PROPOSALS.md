@@ -16,6 +16,12 @@ the looper then marks it `promoted` or `declined` here with the date.
   (`/system`, say) has no tenant's Stratum to be held in, so mailbox drops it (logged, not retried), and a caller in
   no tenant sees an empty mailbox. If messaging can publish such deliveries (service-to-service mail), they need a
   home: a platform store, or a refusal at messaging's send.
+- **Route by the caller's `tid` claim, as the chassis now does** (2026-12-09, operator#17's pin move): tacplus#284
+  dropped `tenant_route::tenant_of_caller_namespace`, because a namespace claim names the tenant (`/tenants/<name>`,
+  kernel#23), not its tid; the chassis reads a caller's tid only from the token's `tid` claim (`caller_tenant`).
+  mailbox keeps 2.6's reading as its own `tenant_of` so routing is unchanged by the pin move. Where name != tid, the
+  way out should route by `caller_tenant(caller.tid())`, and the way in needs the recipient's tid from the delivery
+  (Message has none today). Jody's call, as it revisits #8's decision.
 - **Prove per-tenant routing on seatrials** (2026-10-30, #8): the routing is tested against the fake; that a held
   row reaches `tac-<deployment>-<tid>`'s Stratum is for fleet-seatrials#3 to show before mail is held there.
 - **`UpdateHeldMail` as one `Apply`** (2026-10-29, #7): retrieving a page is one conditional replace per id, so a

@@ -39,11 +39,8 @@ serde_json = "1"
 # multi-second sleep in the suite for every test that asserts the bound.
 tokio = { version = "1", features = ["full", "test-util"] }
 
-# The RecordMeta the generated subscriber hands the handler carries a
-# well-known-type Timestamp, so a test that stands in for the subscriber has to
-# construct one. Same version the generated model crate pins, so it is the same
-# crate rather than a second copy of the type.
-prost-wkt-types = "0.7.1"
+# The subscriber fixture constructs the chassis Timestamp carried by RecordMeta.
+wkt = { path = "target/generated-sources/model/chassis/wkt" }
 token = { path = "target/generated-sources/model/chassis/token" }
 key = { path = "target/generated-sources/model/chassis/key" }
 am = { path = "target/generated-sources/model/chassis/am" }

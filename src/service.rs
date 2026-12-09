@@ -58,6 +58,7 @@ use mailbox_model::types::vservices::query::{
     replace_if_unchanged_mailbox_entry_request, GetMailboxEntryRequest,
     InsertIfAbsentMailboxEntryRequest, MailboxEntryFilter, ReplaceIfUnchangedMailboxEntryRequest,
 };
+use servicemanager::tenant_route::valid_tenant_id;
 
 /// The reads and writes this service makes of its own rows.
 ///
@@ -124,15 +125,24 @@ pub trait MailboxEntryStore: Send + Sync {
 
 /// The tid of the tenant whose Stratum holds the rows of `namespace`: the
 /// `<tid>` of `/tenants/<tid>` or of anything below it, or `None` for a
-/// namespace in no tenant (`/system`, say). The chassis's own reading of a
-/// namespace claim, so this service cannot disagree with the router about it.
+/// namespace in no tenant (`/system`, say).
 ///
 /// Every record-plane call is routed by the tenant the RECORD names (roadmap
 /// decisions/tenant-routing-2026-10-26.md: the request names its tenant): the
 /// delivery's namespace on the way in, the caller's verified namespace (which a
 /// row must equal to be theirs) on the way out.
+///
+/// This is tacplus 2.6's `tenant_route::tenant_of_caller_namespace`, kept here
+/// unchanged: tacplus#284 dropped it from the chassis, which now reads a
+/// caller's tid from its token's `tid` claim only. Whether mailbox follows is
+/// open (PROPOSALS.md).
 pub fn tenant_of(namespace: &str) -> Option<String> {
-    servicemanager::tenant_route::tenant_of_caller_namespace(namespace)
+    // spiffe.proto's TENANTS_SEGMENT: mailbox does not depend on the spiffe crate.
+    const TENANTS_SEGMENT: &str = "tenants";
+    let prefix = format!("/{}/", TENANTS_SEGMENT);
+    let rest = namespace.strip_prefix(prefix.as_str())?;
+    let tenant = rest.split('/').next().unwrap_or("");
+    valid_tenant_id(tenant).then(|| tenant.to_string())
 }
 
 /// The production store: stratum's record plane, through the generated client.

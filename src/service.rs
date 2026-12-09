@@ -39,19 +39,24 @@
 //! opinions and this is the index over it, so an opinion here would be an
 //! opinion about somebody else's type.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mailbox_model::s2sm::internal::grpc::servers::services::mailbox::mailbox::MailboxHandler;
 use mailbox_model::types::generated::eventbus_support::eventbus_support::RecordMeta;
-use mailbox_model::types::services::mailbox::helpers::secrets_from_env_var;
-use mailbox_model::types::services::mailbox::mailbox::{Config as MailboxConfig, GmailConfig};
+use mailbox_model::types::services::mailbox::helpers::{secrets_from_env_var, secrets_from_file};
+use mailbox_model::types::services::mailbox::mailbox::{
+    Config as MailboxConfig, GmailConfig, Secrets,
+};
 use mailbox_model::types::services::mailbox::{
     ListHeldMailRequest, ListHeldMailResponse, MailboxEntry, MailboxEntryStatus,
     UpdateHeldMailRequest, UpdateHeldMailResponse,
 };
 use mailbox_model::types::services::messaging::Message;
+use mailbox_model::types::sys::grpcconfig::SECRETS_PATH;
 use mailbox_model::types::sys::healthreport::healthreport::InstanceStatus;
 use mailbox_model::s2sm::internal::grpc::clients::vservices::query::record_map::RecordMapGrpcClient;
 use mailbox_model::types::vservices::query::{
@@ -660,6 +665,7 @@ const MAX_HELD_PAGE: usize = 100;
 /// The generated `Handler` the ServiceManager registers, wrapping the service.
 pub struct MailboxServiceHandler {
     svc: Arc<MailboxService>,
+    secrets_path: PathBuf,
     /// The task keeping the Gmail watch alive (`gmail::keep_watch`), when
     /// `Config.gmail` is set. Replaced on every config delivery.
     gmail_watch: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -669,14 +675,22 @@ impl MailboxServiceHandler {
     pub fn new(svc: Arc<MailboxService>) -> Self {
         Self {
             svc,
+            secrets_path: PathBuf::from(SECRETS_PATH),
             gmail_watch: std::sync::Mutex::new(None),
         }
+    }
+
+    /// The handler reading its secrets file at `path` instead of SECRETS_PATH.
+    #[cfg(test)]
+    pub(super) fn with_secrets_path(mut self, path: PathBuf) -> Self {
+        self.secrets_path = path;
+        self
     }
 
     /// Stop any running watch and, when `gmail` is set, start one for it.
     ///
     /// `service_account_json` is `Secrets.gmail_service_account_json`; config
-    /// that turns Gmail on without it is refused, naming the variable.
+    /// that turns Gmail on without it is refused, naming the missing field.
     pub fn apply_gmail(
         &self,
         gmail: Option<&GmailConfig>,
@@ -690,12 +704,25 @@ impl MailboxServiceHandler {
             return Ok(());
         };
         if service_account_json.is_empty() {
-            return Err("Config.gmail is set but PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON is empty".into());
+            return Err("Config.gmail is set but Secrets.gmail_service_account_json is empty".into());
         }
         let adapter =
             crate::gmail::GmailAdapter::new(gmail, service_account_json, crate::gmail::GMAIL_API)?;
         *running = Some(tokio::spawn(crate::gmail::keep_watch(adapter)));
         Ok(())
+    }
+}
+
+/// The operator's secrets: the platform's secrets file (`SECRETS_PATH`, the
+/// uni-config's delivery since tacplus 2.8) when it exists. Without it, the pod
+/// env the operator renders until it mounts the file (serviceSpec.SecretEnvVars,
+/// tacplus-dev/operator#17), so a deployment's secrets keep loading while it
+/// moves. A file that is there but cannot be read or parsed is an error.
+pub(super) fn load_secrets(path: &Path, env: &HashMap<String, String>) -> Result<Secrets, String> {
+    match std::fs::metadata(path) {
+        Ok(_) => secrets_from_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(secrets_from_env_var(env)),
+        Err(e) => Err(format!("reading {}: {e}", path.display())),
     }
 }
 
@@ -707,11 +734,12 @@ impl mailbox_model::s2sm::handler::Handler for MailboxServiceHandler {
 
     async fn mailbox_config(&self, cfg: &MailboxConfig) -> Result<(), Box<dyn std::error::Error>> {
         // Delivered before the server accepts traffic, and again on every
-        // change.
+        // change. Secret inputs come from the operator's secrets file (the pod
+        // env until the operator mounts it, operator#17), never from Config,
+        // which every config-holder in the fleet can read. A secrets file that
+        // does not parse refuses the whole config, before any of it is applied.
+        let secrets = load_secrets(&self.secrets_path, &std::env::vars().collect())?;
         self.svc.set_config(cfg);
-        // Secret inputs come from the pod env (operator SecretEnvVars), never
-        // from Config, which every config-holder in the fleet can read.
-        let secrets = secrets_from_env_var(&std::env::vars().collect());
         self.apply_gmail(cfg.gmail.as_ref(), &secrets.gmail_service_account_json)?;
         tracing::info!(
             sweep_interval_seconds = cfg.sweep_interval_seconds,

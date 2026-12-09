@@ -190,9 +190,11 @@ message GmailConfig {
   string watch_topic = 4 [(spec.assert_required) = true, (spec.assert_min_size) = 1];
 }
 
-// Secrets are the mailbox service's secret inputs. They are delivered to the
-// pod as environment variables from a per-service Kubernetes Secret (operator
-// serviceSpec.SecretEnvVars), read with the generated secrets_from_env_var. They
+// Secrets are the mailbox service's secret inputs. They are delivered to the pod
+// as the platform's secrets file, SECRETS_PATH (/etc/tacplus/secrets.yaml),
+// read with the generated secrets_from_file; until the operator mounts it, as
+// environment variables from a per-service Kubernetes Secret (operator
+// serviceSpec.SecretEnvVars), read with secrets_from_env_var. They
 // are never a field on Config: Config travels in kernel's combined seed, which
 // every config-holder in the fleet can read.
 message Secrets {

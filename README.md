@@ -51,6 +51,10 @@ them.
   nothing under `target/` is tracked and that `proto/registry.yaml` is
   unchanged, then `cargo build --locked` and `cargo test --locked`. It exits
   non-zero if any step fails
+- Secrets: `Secrets` (the Gmail service-account key) is read from the platform's
+  secrets file, `SECRETS_PATH` (`/etc/tacplus/secrets.yaml`); only when that file
+  is absent, from the `PROTO_SERVICES_MAILBOX_SECRETS_*` env (operator#17). A file
+  that does not parse refuses the config
 - Design: `platform/decisions/big8-p1-item8-mailbox-service-shape-2026-09-01.md`
   and `workers/big8-p1-mailbox-result.md` (which records the two corrections
   that decision doc invited, and what the sweep actually does)

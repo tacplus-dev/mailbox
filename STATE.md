@@ -1,9 +1,9 @@
 # State: mailbox
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-11-08 by looper (#14).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-09 by looper (operator#17).
 
-- **Version / line:** 0.1 (v0.1.0, a source tag, Jody 2026-11-07; v0.1.1 the patch for #14); tacplus floor 2.6, pinned to
-  2.6.1 and its build image by digest in `tacplus.lock` (#13), so the build pipeline builds it (#14)
+- **Version / line:** 0.1 (v0.1.0, a source tag, Jody 2026-11-07; v0.1.1 the patch for #14); tacplus floor 2.8, pinned to
+  the fleet's main 591a2681 and its build image by digest in `tacplus.lock` (operator#17; 2.6.1 before, #13)
 - **Works:** pull delivery for `messaging.Message`: a third consumer group on `messaging.MessageBus.stream` holds
   each delivery as a `HELD` `MailboxEntry`; `ListHeldMail` and `UpdateHeldMail`. Rows live in Stratum only, written
   through its generated write surface (`InsertIfAbsent`, `ReplaceIfUnchanged`, LOCAL durability) and read through
@@ -12,6 +12,9 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-08 by lo
   the way in, the caller's verified one on the way out; a delivery in no tenant is dropped (#8). A delivery's
   `trace_id` (field 200) rides on the insert it causes (#10), and an `UpdateHeldMail`'s on every get and replace it
   causes, retries included (#11); a `ListHeldMail`'s is threaded to the store's `list` on every page (#12). Optional Gmail watch/send (`Config.gmail`).
+  `Secrets` come from the secrets file `SECRETS_PATH`, the env only when it is absent; one that does not parse is an
+  error (operator#17). Routing keeps tacplus 2.6's namespace reading as mailbox's own `tenant_of` (tacplus#284 dropped
+  it from the chassis; PROPOSALS.md).
 - **Released / deployed:** nowhere yet; the hub deploys with fleet-seatrials#3.
 - **Known gaps:** the generated-client half of the store (`RecordPlaneStore`) is not tested against a real Stratum;
   whether Stratum's write side stamps `spiffe_id`/`store_epoch_ms` is unverified (PROPOSALS.md); per-tenant routing

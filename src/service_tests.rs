@@ -34,6 +34,7 @@
 //! on, with no runtime surface in this service to drive or observe.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -49,7 +50,9 @@ use mailbox_model::types::vservices::query::{
     MailboxEntryFilter, MailboxEntryWatchChange, RecordChangeType,
 };
 
-use crate::service::{tenant_of, MailboxEntryStore, MailboxService, MailboxServiceHandler};
+use crate::service::{
+    load_secrets, tenant_of, MailboxEntryStore, MailboxService, MailboxServiceHandler,
+};
 use mailbox_model::s2sm::handler::Handler;
 
 /// The tenant every fixture token carries, and a second one for the namespace
@@ -1714,8 +1717,100 @@ async fn config_is_applied_and_both_fields_are_inert() {
     assert_eq!(h.watched().len(), 1);
 }
 
-/// Gmail on without its key is refused, and the refusal names the env var the
-/// operator's SecretEnvVars entry must set.
+/// A directory of the test's own for a secrets file.
+fn secrets_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mailbox-secrets-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Hold the service-account JSON as a YAML string, as the operator renders it.
+fn write_secrets_file(dir: &Path, json: &str) -> PathBuf {
+    let path = dir.join("secrets.yaml");
+    let block: String = json.lines().map(|line| format!("  {line}\n")).collect();
+    std::fs::write(&path, format!("gmail_service_account_json: |-\n{block}")).unwrap();
+    path
+}
+
+fn gmail_env(json: &str) -> HashMap<String, String> {
+    HashMap::from([(
+        "PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON".to_string(),
+        json.to_string(),
+    )])
+}
+
+#[test]
+fn the_service_account_json_loads_from_the_secrets_file() {
+    let dir = secrets_dir("file");
+    let json = r#"{"client_email":"mailbox@example.test"}"#;
+    let path = write_secrets_file(&dir, json);
+
+    let secrets = load_secrets(&path, &HashMap::new()).expect("read the secrets file");
+    assert_eq!(secrets.gmail_service_account_json, json);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn without_the_secrets_file_the_pod_env_is_read() {
+    let dir = secrets_dir("env");
+    let missing = dir.join("secrets.yaml");
+
+    let secrets = load_secrets(&missing, &gmail_env("from-the-env")).unwrap();
+    assert_eq!(secrets.gmail_service_account_json, "from-the-env");
+    assert_eq!(
+        load_secrets(&missing, &HashMap::new()).unwrap(),
+        Secrets::default()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_unparseable_secrets_file_is_an_error_naming_it() {
+    let dir = secrets_dir("unparseable");
+    let path = dir.join("secrets.yaml");
+    std::fs::write(&path, "gmail_service_account_json: [unclosed").unwrap();
+
+    let err = load_secrets(&path, &gmail_env("from-the-env")).unwrap_err();
+    assert!(
+        err.contains(&format!("parsing {}", path.display())),
+        "got {err}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_secrets_file_wins_over_the_pod_env() {
+    let dir = secrets_dir("wins");
+    let path = write_secrets_file(&dir, "from-the-file");
+
+    let secrets = load_secrets(&path, &gmail_env("from-the-env")).unwrap();
+    assert_eq!(secrets.gmail_service_account_json, "from-the-file");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn mailbox_config_refuses_an_unparseable_secrets_file() {
+    let h = Harness::start().await;
+    let dir = secrets_dir("config");
+    let path = dir.join("secrets.yaml");
+    std::fs::write(&path, "gmail_service_account_json: [unclosed").unwrap();
+    let handler = MailboxServiceHandler::new(h.svc.clone()).with_secrets_path(path.clone());
+    let cfg = mailbox::Config {
+        sweep_interval_seconds: 30,
+        ..Default::default()
+    };
+
+    let err = handler.mailbox_config(&cfg).await.unwrap_err();
+    assert!(
+        err.to_string().contains(&*path.to_string_lossy()),
+        "got {err}"
+    );
+    assert_eq!(h.svc.sweep_interval_seconds(), 300);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Gmail on without its key is refused, and the refusal names the Secrets field.
 #[tokio::test]
 async fn gmail_config_without_the_service_account_key_is_refused() {
     let h = Harness::start().await;
@@ -1730,10 +1825,9 @@ async fn gmail_config_without_the_service_account_key_is_refused() {
 
     let err = handler.apply_gmail(Some(&gmail), "").unwrap_err();
 
-    assert!(
-        err.to_string()
-            .contains("PROTO_SERVICES_MAILBOX_SECRETS_GMAIL_SERVICE_ACCOUNT_JSON"),
-        "{err}"
+    assert_eq!(
+        err.to_string(),
+        "Config.gmail is set but Secrets.gmail_service_account_json is empty"
     );
 }
 

@@ -13,3 +13,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-30 looper issue Security: curve25519-dalek 5.0.0 (RUSTSEC-2026-0620, AVX-512 backend scalar multiplication bug) via generated crates' ed25519-dalek; relock to 5.1.0 (#26)
 - 2026-12-01 looper release v0.1.2 (https://github.com/tacplus-dev/mailbox/releases/tag/v0.1.2)
 - 2026-12-09 project looper Pin tacplus main 591a2681 (floor 2.8) and read Secrets from SECRETS_PATH, the pod env only when the file is absent: the operator's secrets file (operator#17); serde_json 1.0.157, quinn-udp 0.5.16, rmcp 3.9.0 for their RUSTSEC advisories
+- 2026-12-11 project looper: tacplus pin → main d235a070 (#1261 no network write on fleet config roots, #1260 flock purge) and build image 20261211-b087e16 (go1.27.5, x/net 0.64.0; tacplus#1169)
